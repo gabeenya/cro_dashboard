@@ -148,8 +148,10 @@ function rowCnt(r){
   if(m==null && v==null) return 1;
   // 패션 법인의 IP·공정거래 '모니터링' 건수는 1/100 비율로 반영(위반/완료는 그대로).
   // 단, 2026-10-20 00:00(KST) 이후 새로 입력된 데이터는 입력 건수 그대로 반영.
-  const isFashionScaled = r.divisions?.name==='패션' && (r.risk_categories?.name==='IP' || r.risk_categories?.name==='공정거래')
+  // (2026-12-29 속도 개선) 이 판정은 행마다 변하지 않으므로 한 번만 계산해 행에 기억(_fsc)
+  if(r._fsc===undefined) r._fsc = r.divisions?.name==='패션' && (r.risk_categories?.name==='IP' || r.risk_categories?.name==='공정거래')
     && !(r.created_at && new Date(r.created_at) >= FASHION_SCALE_END);
+  const isFashionScaled = r._fsc;
   let mEff = m||0;
   if(isFashionScaled) mEff = Math.round(mEff/100);
   return mEff+(v||0);
@@ -186,6 +188,10 @@ function pctRateExact(num,den,decimals=1){
 async function authGate(){
   const {data:{session}} = await sb.auth.getSession();
   if(!session){ location.replace('login.html'); return false; }
+  // (2026-12-29) 로그인 상태가 확인되면 바로 화면을 보여준다. 예전엔 아래 "승인 회원 확인"(서버 왕복)이
+  // 끝날 때까지 화면 전체를 숨겨 두어, 로그인 후 하얀 화면이 오래 보였음.
+  // 승인 확인은 계속 진행되고, 미승인이면 곧바로 로그인 화면으로 보냄(서버 보안규칙상 데이터도 표시되지 않음).
+  document.documentElement.style.visibility = 'visible';
   const {data:profile,error} = await sb.from('profiles')
     .select('*').eq('id',session.user.id).maybeSingle();
   if(error||!profile){
@@ -332,6 +338,12 @@ function renderUserBox(){
 
 // ── 초기화 ─────────────────────────────────
 async function init(){
+  // (2026-12-29 2차 속도 개선) 데이터 요청을 "승인 회원 확인"이 끝나기 전에 먼저 출발시킨다.
+  // 확인과 데이터 받기가 동시에 진행되어 서버 왕복 한 번만큼 빨라짐.
+  // 안전성: 미승인/미로그인이면 서버 보안규칙(RLS)이 데이터를 아예 주지 않고, 아래 authGate가 로그인 화면으로 보냄.
+  const masterP=fetchMaster();
+  const risksP=fetchAllRisks();
+  const notesP=loadAreaNotes();
   if(!(await authGate())) return; // 미로그인/미승인은 여기서 종료
   startSessionTimers();           // 3시간 자동 만료 타이머 가동
   renderUserBox();
@@ -340,21 +352,25 @@ async function init(){
     `${now.getFullYear()}.${String(now.getMonth()+1).padStart(2,'0')}.${String(now.getDate()).padStart(2,'0')}`;
   document.getElementById('p-date').value=now.toISOString().split('T')[0];
   document.getElementById('k-month-badge').textContent=`${now.getMonth()+1}월`;
-  await loadMaster();
-  await loadAll();
-  await loadAreaNotes();
+  // 화면 그리기는 기준정보(계열사 목록 등)가 채워진 뒤에 해야 하므로 순서대로 반영(받기는 위에서 이미 동시에 시작함)
+  await loadMaster(masterP);
+  await loadAll(risksP);
+  await notesP;
   refreshAreaNotesViews();
   subscribeRealtime();   // 실시간 자동 갱신 시작
 }
 
-async function loadMaster(){
-  const [d,b,c,s,st]=await Promise.all([
+function fetchMaster(){
+  return Promise.all([
     sb.from('divisions').select('*').order('sort_order'),
     sb.from('brands').select('*').order('sort_order'),
     sb.from('risk_categories').select('*').order('sort_order'),
     sb.from('risk_subcategories').select('*').order('sort_order'),
     sb.from('stores').select('*').order('sort_order').then(r=>r,()=>({data:[]})),
   ]);
+}
+async function loadMaster(prefetched){
+  const [d,b,c,s,st]=await (prefetched||fetchMaster());
   allDiv=d.data||[]; allBrands=b.data||[]; allCats=c.data||[]; allSubs=s.data||[]; allStores=st.data||[];
   fillSel('f-div',allDiv,'전체 계열사');
   fillSel('lf-div',allDiv,'전체 계열사');
@@ -391,33 +407,78 @@ function fillSel(id,items,ph){
   items.forEach(x=>{el.innerHTML+=`<option value="${x.id}">${x.name}</option>`;});
 }
 
-async function loadAll(){
-  document.getElementById('conn-status').textContent='로딩 중...';
-  // Supabase는 클라이언트가 .range()로 아무리 큰 범위를 요청해도 서버 설정(보통 1000행)에서
-  // 응답을 조용히 잘라버린다(에러 없이 앞쪽 1000건만 옴). created_at 내림차순 정렬이라
-  // 데이터가 1000건을 넘어가면 "오래된 데이터일수록" 화면에서 통째로 사라지는 문제가 있었음
-  // (2026-08-18 발견: 실제로 1451건 중 1000건만 로드되어 오래된 백필분이 대시보드/리스트 어디에도
-  // 안 보였음). 그래서 1000건씩 여러 번 나눠 받아서 끝까지 모은다.
-  const PAGE_SIZE=1000;
-  const all=[];
-  for(let from=0; from<50000; from+=PAGE_SIZE){
-    const {data,error}=await sb.from('risks').select(`
+// (2026-12-29 속도 개선) 예전엔 행마다 계열사·브랜드·영역·중분류·매장 표를 서버에서 붙여(join) 받았는데,
+// 이 다섯 표는 시작할 때 loadMaster()로 이미 받아 두므로 번호(_id)만 받고 브라우저에서 이름을 붙인다(attachMaster).
+// → 서버가 하는 일·주고받는 데이터량이 크게 줄어듦. 화면 코드는 예전처럼 r.divisions.name 등을 그대로 사용.
+const RISK_SELECT=`
       id,registered_at,title,status,grade,note,created_at,
       item_state,violation_count,monitoring_count,store_id,violation_type,
       discipline_type,discipline_name,sentence,amount,external_exposure,source_id,
-      divisions(id,name),brands(id,name),
-      risk_categories(id,name),risk_subcategories(id,name),
-      stores(id,name)
-    `).order('created_at',{ascending:false}).order('id',{ascending:true}).range(from,from+PAGE_SIZE-1);
-    if(error){document.getElementById('conn-status').textContent='연결 오류';showToast('데이터 로드 실패');return;}
-    all.push(...data);
-    if(data.length<PAGE_SIZE) break; // 마지막 페이지(받은 게 페이지 크기보다 적으면 끝)
+      division_id,brand_id,category_id,subcategory_id
+    `;
+// 번호만 받은 행에 {id,name} 묶음을 붙인다(예전 서버 join 결과와 같은 모양). 해당 번호가 없으면 null.
+function attachMaster(rows){
+  const mk=list=>{const m=new Map(); list.forEach(x=>m.set(x.id,{id:x.id,name:x.name})); return m;};
+  const dv=mk(allDiv), br=mk(allBrands), ct=mk(allCats), sc=mk(allSubs), st=mk(allStores);
+  rows.forEach(r=>{
+    r.divisions=r.division_id!=null?(dv.get(r.division_id)||null):null;
+    r.brands=r.brand_id!=null?(br.get(r.brand_id)||null):null;
+    r.risk_categories=r.category_id!=null?(ct.get(r.category_id)||null):null;
+    r.risk_subcategories=r.subcategory_id!=null?(sc.get(r.subcategory_id)||null):null;
+    r.stores=r.store_id!=null?(st.get(r.store_id)||null):null;
+  });
+  return rows;
+}
+// risks 전체를 받아온다(화면 처리 없이 데이터만). 실패하면 null.
+// Supabase는 한 번에 최대 1000행까지만 주므로 1000건씩 나눠 받는다.
+// (2026-12-29 속도 개선) 예전엔 1000건 받고→다음 1000건… 을 순서대로 기다렸고, 전체 건수를 세는 요청도 따로 했음.
+// 이제 지난번에 받은 건수(숫자 하나만 브라우저에 기억)만큼의 묶음을 처음부터 한꺼번에 동시에 요청하고,
+// 마지막 묶음이 꽉 차 있으면(그새 데이터가 늘었으면) 이어서 더 받는다.
+async function fetchAllRisks(){
+  const PAGE_SIZE=1000, MAX=50000;
+  const page=from=>sb.from('risks').select(RISK_SELECT)
+    .order('created_at',{ascending:false}).order('id',{ascending:true})
+    .range(from,from+PAGE_SIZE-1);
+  let hint=0;
+  try{ hint=parseInt(localStorage.getItem('cro_risk_rows_hint')||'0',10)||0; }catch(e){}
+  const nPages=Math.max(1,Math.min(Math.ceil(hint/PAGE_SIZE),MAX/PAGE_SIZE));
+  const froms=[]; for(let i=0;i<nPages;i++) froms.push(i*PAGE_SIZE);
+  const res=await Promise.all(froms.map(page));
+  const all=[];
+  for(const r of res){ if(r.error) return null; all.push(...(r.data||[])); }
+  let last=res[res.length-1].data||[], from=nPages*PAGE_SIZE;
+  while(last.length===PAGE_SIZE && from<MAX){
+    const r=await page(from); if(r.error) return null;
+    last=r.data||[]; all.push(...last); from+=PAGE_SIZE;
   }
+  // 건수 "숫자"만 저장(리스크 내용은 브라우저에 저장하지 않음)
+  if(all.length) try{ localStorage.setItem('cro_risk_rows_hint', String(all.length)); }catch(e){}
+  return all;
+}
+
+// 실시간 알림 중복 새로고침 방지용 시각 기록
+let _lastLoadStart=0;   // 마지막으로 데이터 받기를 시작한 시각
+let _lastManualLoad=0;  // 저장·수정·삭제 등 직접 새로고침을 시작한 시각
+let _loadSeq=0;         // 새로고침이 겹칠 때 늦게 끝난 옛 결과가 최신 결과를 덮어쓰지 않도록
+async function loadAll(prefetched, fromRealtime){
+  document.getElementById('conn-status').textContent='로딩 중...';
+  const seq=++_loadSeq;
+  _lastLoadStart=Date.now();
+  if(!fromRealtime) _lastManualLoad=_lastLoadStart;
+  const all = await (prefetched || fetchAllRisks());
+  if(seq!==_loadSeq) return; // 그 사이 더 새로운 새로고침이 시작됨 → 이 결과는 버림
+  if(!all){document.getElementById('conn-status').textContent='연결 오류';showToast('데이터 로드 실패');return;}
+  processLoadedRisks(all);
+}
+// (아래는 예전 loadAll 본문 중 "받은 데이터를 정리해 화면에 그리는" 부분)
+function processLoadedRisks(all){
+  // 참고(2026-08-18): Supabase는 .range()로 크게 요청해도 응답을 1000행에서 조용히 자른다.
+  // 그래서 fetchAllRisks()가 1000건씩 나눠 끝까지 모은다(오래된 데이터 누락 버그 수정 이력).
   // (2026-10-20) 엑셀 일괄등록처럼 created_at이 같은 행이 수백 건이면 정렬 순서가 요청마다 달라져
   // 어떤 건은 두 번, 어떤 건은 아예 안 받아지는 문제가 있었음 → 위에서 id로 2차 정렬해 순서를 고정하고,
   // 혹시 모를 중복은 id 기준으로 제거한다.
   const seen=new Set();
-  allRisks=all.filter(r=>!seen.has(r.id) && seen.add(r.id));
+  allRisks=attachMaster(all.filter(r=>!seen.has(r.id) && seen.add(r.id)));
   // 등급 자동 계산 (DB 저장값 대신 규칙 기반 산정)
   computeAllGrades(allRisks);
   document.getElementById('conn-status').textContent=`데이터 ${allRisks.length}건`;
@@ -440,14 +501,32 @@ function renderCurrentPage(){
 // ── 실시간 자동 갱신 ───────────────────────────
 // risks 테이블이 바뀌면(다른 사이트 연동으로 들어온 것 포함) 화면을 자동으로 다시 그린다.
 // 짧은 시간에 여러 건이 몰려도 0.8초 모아서 한 번만 새로고침한다.
+// (2026-12-29 속도 개선)
+//  ① 내가 방금 저장·수정·삭제해서 이미 새로고침했다면, 그 직후 들어오는 같은 변경 알림으로 전체를 또 받지 않음
+//  ② 다른 탭을 보고 있는 동안(창이 가려진 동안)에는 받지 않고, 다시 이 탭으로 돌아왔을 때 한 번만 받음
 let realtimeTimer=null;
+let _realtimePending=false;
+let _lastEventAt=0;
+function runRealtimeReload(){
+  if(document.hidden){ _realtimePending=true; return; }
+  _realtimePending=false;
+  // 알림을 받은 뒤에 이미 새로 받기를 시작했다면 그 변경은 이미 들어있음
+  if(_lastLoadStart>_lastEventAt) return;
+  // 내가 저장한 직후(1.5초 이내)에 온 알림 = 내 저장의 메아리 → 이미 직접 새로고침했으므로 생략
+  if(_lastEventAt-_lastManualLoad<1500 && _lastEventAt>=_lastManualLoad) return;
+  loadAll(undefined,true).then(()=>showToast('새 데이터가 반영되었습니다'));
+}
 function subscribeRealtime(){
   sb.channel('risks-live')
     .on('postgres_changes',{event:'*',schema:'public',table:'risks'},()=>{
+      _lastEventAt=Date.now();
       clearTimeout(realtimeTimer);
-      realtimeTimer=setTimeout(()=>{ loadAll(); showToast('새 데이터가 반영되었습니다'); },800);
+      realtimeTimer=setTimeout(runRealtimeReload,800);
     })
     .subscribe();
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden && _realtimePending){ _realtimePending=false; loadAll(undefined,true).then(()=>showToast('새 데이터가 반영되었습니다')); }
+  });
 }
 
 // ── 월 스냅샷 ───────────────────────────────
@@ -462,8 +541,9 @@ function buildSnapshot(){
   if(!viewMonth){ snapshotRisks=allRisks; return; }
   const cutoff=refNow();
   // 등급을 덮어쓰므로 원본을 건드리지 않도록 얕은 복사본으로 작업
+  const c=cutoff.getTime();
   const subset=allRisks
-    .filter(r=>r.registered_at && new Date(r.registered_at)<=cutoff)
+    .filter(r=>r.registered_at && regTs(r)<=c)
     .map(r=>({...r}));
   computeAllGrades(subset,cutoff);
   snapshotRisks=subset;
@@ -610,13 +690,31 @@ function computeGrade(r,all,cutoff=getGradeCutoff()){
 // 목록 전체의 등급을 한 번에 매긴다. 등급은 "계열사×영역" 묶음 단위로 같으므로
 // 묶음마다 한 번만 계산하고 같은 묶음의 다른 건엔 결과를 재사용한다.
 // (예전엔 건마다 전체 데이터를 다시 훑어서, 데이터가 늘수록 화면이 크게 느려졌음)
+// (2026-12-29 속도 개선) 묶음마다 전체 데이터를 다시 훑던 것을, 한 번만 훑어 묶음별로 나눠 담은 뒤 계산.
+// 결과는 computeGrade()와 동일(같은 계열사·영역 + 등록일이 집계기간 안인 건들로 calcCategoryGrade).
 function computeAllGrades(list,cutoff=getGradeCutoff()){
-  const cache=new Map();
+  const {start}=gradeWindow(cutoff);
+  const s=start.getTime(), c=cutoff.getTime();
+  const months=monthsSpan(start,cutoff);
+  const groups=new Map();
   list.forEach(r=>{
     const key=(r.divisions?.id)+'|'+(r.risk_categories?.id);
-    if(!cache.has(key)) cache.set(key,computeGrade(r,list,cutoff));
-    r.grade=cache.get(key);
+    let g=groups.get(key);
+    if(!g){ g={catName:(r.risk_categories?.name||'').trim(), items:[], rows:[]}; groups.set(key,g); }
+    g.rows.push(r);
+    const t=regTs(r);
+    if(t>=s && t<=c) g.items.push(r);
   });
+  groups.forEach(g=>{
+    const grade=calcCategoryGrade(g.catName, g.items, months);
+    g.rows.forEach(r=>{ r.grade=grade; });
+  });
+}
+// 등록일을 숫자(ms)로 한 번만 바꿔 행에 기억해 둔다 — 화면을 그릴 때마다 수천 번 날짜를 새로 해석하던 비용 절약.
+// 등록일이 없거나 이상하면 NaN(어떤 비교에도 false라 기존 new Date 비교와 같은 결과).
+function regTs(r){
+  if(r._ts===undefined) r._ts = r.registered_at ? new Date(r.registered_at).getTime() : NaN;
+  return r._ts;
 }
 // 등급 집계 기간(연누적/당월) 토글 변경 시 전체 재계산 후 다시 그림
 function recomputeGrades(){
@@ -1123,17 +1221,18 @@ function renderTrend(risks){
     const d=new Date(now.getFullYear(),now.getMonth()+off,1);
     months.push({label:`${d.getMonth()+1}월`,y:d.getFullYear(),m:d.getMonth()});
   }
-  const cnt=m=>sumCnt(risks.filter(r=>{
-    if(!r.registered_at) return false;
-    const d=new Date(r.registered_at);
-    return d.getFullYear()===m.y&&d.getMonth()===m.m;
-  }));
+  // (2026-12-29 속도 개선) 달마다 전체를 다시 훑지 않고, 한 번만 훑어 '연-월'별로 나눠 담아 둠
+  const byMonth=new Map();
+  risks.forEach(r=>{
+    if(!r.registered_at) return;
+    const t=regTs(r); if(isNaN(t)) return;
+    const d=new Date(t); const k=d.getFullYear()*12+d.getMonth();
+    let arr=byMonth.get(k); if(!arr){ arr=[]; byMonth.set(k,arr); } arr.push(r);
+  });
+  const monthRows=m=>byMonth.get(m.y*12+m.m)||[];
+  const cnt=m=>sumCnt(monthRows(m));
   // '위반' 건수 = item_state가 '위반'/'완료' 행의 입력 건수 합. '모니터링'은 제외(sumViol이 처리).
-  const violCnt=m=>sumViol(risks.filter(r=>{
-    if(!r.registered_at) return false;
-    const d=new Date(r.registered_at);
-    return d.getFullYear()===m.y&&d.getMonth()===m.m;
-  }));
+  const violCnt=m=>sumViol(monthRows(m));
   if(tChart) tChart.destroy();
   tChart=new Chart(document.getElementById('trend-chart'),{
     type:'line',
@@ -1272,15 +1371,24 @@ function renderMatrix(risks){
 
   const {start,cutoff}=gradeWindow();
   const months=monthsSpan(start,cutoff);
+  // (2026-12-29 속도 개선) 칸(행×영역)마다 전체 데이터를 다시 훑던 것을, 한 번만 훑어 칸별로 나눠 담음.
+  const mode=entities[0]?.store?'store':(entities[0]?.brand?'brand':'div');
+  const sTs=start.getTime(), cTs=cutoff.getTime();
+  const buckets=new Map();
+  risks.forEach(r=>{
+    if(!r.registered_at) return;
+    const t=regTs(r);
+    if(!(t>=sTs && t<=cTs)) return;
+    const eid = mode==='store' ? r.store_id : (mode==='brand' ? r.brands?.id : r.divisions?.id);
+    if(eid==null) return;
+    const key=String(eid)+'|'+String(r.risk_categories?.id);
+    let arr=buckets.get(key);
+    if(!arr){ arr=[]; buckets.set(key,arr); }
+    arr.push(r);
+  });
   const rowsData=entities.map(ent=>{
     const cells=cats.map(cat=>{
-      const items=risks.filter(r=>{
-        const match=ent.store ? r.store_id==ent.id : (ent.brand ? r.brands?.id==ent.id : r.divisions?.id==ent.id);
-        if(!match || r.risk_categories?.id!=cat.id) return false;
-        if(!r.registered_at) return false;
-        const d=new Date(r.registered_at);
-        return d>=start && d<=cutoff;
-      });
+      const items=buckets.get(String(ent.id)+'|'+String(cat.id))||[];
       if(!items.length) return {grade:null,num:0,den:0};
       // 분수(위반/전체)는 누적 건수 그대로 표시. 등급 산정만 월평균 기준(아래 calcCategoryGrade)을 유지.
       const den=sumCnt(items), num=sumViol(items);
@@ -3768,11 +3876,12 @@ function showToast(msg){const t=document.getElementById('toast');t.textContent=m
 // 대시보드가 실시간으로 갱신되는 것처럼 보이도록 KPI 카운트업 · 측정판 행 애니메이션을 주기적으로 재생
 function startLiveTicker(){
   setInterval(()=>{
-    if(currentPage!=='dashboard') return;
+    if(currentPage!=='dashboard' || document.hidden) return; // 다른 탭을 보는 중이면 쉼(속도·배터리 절약)
     _kpiAnimated=false;
-    renderKPI(getFiltered());
-    renderMatrix(getFiltered());
-    renderAuditKPI(getFiltered());
+    const risks=getFiltered(); // 같은 필터 결과를 세 번 따로 계산하지 않도록 한 번만
+    renderKPI(risks);
+    renderMatrix(risks);
+    renderAuditKPI(risks);
   },28700);
 }
 

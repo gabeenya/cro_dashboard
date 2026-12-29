@@ -52,7 +52,9 @@ for (const f of ['index.html', 'login.html']) {
 }
 
 // 5) 그대로 복사할 정적 파일
-for (const f of ['sw.js', 'manifest.json', 'favicon.svg']) {
+// guide.html(사용안내서)도 반드시 포함 — 빠지면 안내서 버튼이 404가 되고, sw.js가 캐시 목록의 이 파일을 못 받아
+// 서비스워커 설치 자체가 실패함(= 캐시로 빨라지는 효과가 전혀 없음). 2026-12-29 추가
+for (const f of ['sw.js', 'manifest.json', 'favicon.svg', 'guide.html']) {
   if (existsSync(f)) await copyFile(f, `${OUT}/${f}`);
 }
 

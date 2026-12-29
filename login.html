@@ -13,6 +13,13 @@
 <meta name="apple-mobile-web-app-title" content="ELAND CRO">
 <link rel="apple-touch-icon" href="favicon.svg">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.106.2/dist/umd/supabase.js" crossorigin="anonymous"></script>
+<!-- (2026-12-29) 로그인 화면이 떠 있는 동안 대시보드 파일을 미리 받아 둠 → 로그인 후 전환이 빨라짐.
+     주소는 index.html의 것과 똑같아야 재사용됨(바꿀 땐 index.html과 같이 바꿀 것) -->
+<link rel="prefetch" href="index.html">
+<link rel="prefetch" href="app.js">
+<link rel="prefetch" href="style.css">
+<link rel="prefetch" href="https://cdn.jsdelivr.net/npm/chart.js@4.5.1" crossorigin="anonymous">
+<link rel="prefetch" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" crossorigin="anonymous">
 <style>
 :root{
   --red:#c8102e; --red-dark:#9e0c24; --red-light:#fdf0f2;
