@@ -302,7 +302,7 @@ ol.steps>li::before{
       <h3>4-1. 한 건씩 입력</h3>
       <ol class="steps">
         <li><strong>계열사 *</strong> 를 먼저 고릅니다. → 그 계열사의 <strong>브랜드/조직</strong> 목록이 자동으로 나타납니다.</li>
-        <li><strong>브랜드/조직</strong> 선택(선택사항) — (유통 계열사는 <strong>매장</strong> 칸 추가, 선택사항)</li>
+        <li><strong>브랜드/조직</strong> 선택(선택사항) — (고른 브랜드에 매장이 등록되어 있으면 <strong>매장</strong> 칸이 나타남, 선택사항)</li>
         <li><strong>등록일 *</strong> — 기본값은 오늘 날짜</li>
         <li><strong>영역 대분류 *</strong> 를 고르면 → 관련 <strong>영역 중분류</strong>와 <strong>위반유형</strong> 옵션이 자동으로 바뀝니다.</li>
         <li><strong>상태 *</strong> — 영역에 따라 버튼 종류가 다릅니다(위 표 참고)</li>
@@ -332,7 +332,7 @@ ol.steps>li::before{
           <tr><td><strong>등록일(YYYY-MM-DD) *</strong></td><td>예 <code>2026-07-01</code></td></tr>
           <tr><td><strong>계열사 *</strong></td><td>드롭다운</td></tr>
           <tr><td>브랜드/조직</td><td>드롭다운(선택). 계열사를 먼저 고르면 그 계열사 브랜드만 나옵니다.</td></tr>
-          <tr><td>매장</td><td>드롭다운(선택). 계열사='유통', 브랜드/조직='리테일'일 때만 목록이 뜨고 선택 가능합니다(그 외 조합은 목록이 비어 있음 — 사실상 비활성).</td></tr>
+          <tr><td>매장</td><td>드롭다운(선택). 고른 브랜드/조직에 매장이 등록되어 있을 때만 목록이 뜹니다. 목록이 비어 있으면 공란으로 두세요.</td></tr>
           <tr><td><strong>영역 대분류 *</strong> / 영역 중분류</td><td>드롭다운(중분류는 선택)</td></tr>
           <tr><td><strong>리스크명 *</strong></td><td>제목 (자유 입력)</td></tr>
           <tr><td><strong>상태 *</strong></td><td>영역별 상태 옵션 중 하나(위 표 참고)</td></tr>
@@ -356,6 +356,15 @@ ol.steps>li::before{
     </section>
 
     <section id="s5">
+      <h3>4-4. 매장·브랜드 관리 (사이드바 '매장·브랜드 관리')</h3>
+      <ul>
+        <li><strong>본인 계열사</strong>(가입 때 고른 계열사)의 <strong>브랜드/조직</strong>과 <strong>매장</strong>을 직접 추가하거나 이름을 고칠 수 있습니다.</li>
+        <li>매장은 <strong>브랜드/조직을 먼저 고른 뒤</strong> 그 브랜드 아래에 등록합니다. 매장이 등록된 브랜드는 데이터 입력·엑셀 일괄등록에서 매장을 고를 수 있고, 대시보드에서 그 브랜드를 고르면 <strong>매장별 측정판</strong>과 <strong>매장 필터</strong>가 나타납니다.</li>
+        <li>더 이상 쓰지 않는 항목은 <strong>사용중지</strong>하세요. 입력 목록에서만 사라지고 지난 데이터와 통계는 그대로 남으며, 언제든 <strong>다시 사용</strong>할 수 있습니다. (삭제 기능은 없습니다)</li>
+        <li>🔒 표시 항목(외식 브랜드, '리테일'·'기타'·'의류'·'하이퍼', '포항' 매장)은 자동연동·보고서에 쓰이는 이름이라 관리자만 바꿀 수 있습니다.</li>
+        <li>이름에는 &lt; &gt; &quot; ' &amp; &#96; 문자를 쓸 수 없습니다.</li>
+      </ul>
+
       <h2><span class="num">5</span>등록한 내용 보기·고치기 (모니터링 리스트)</h2>
       <p>사이드바 <strong>[모니터링 리스트]</strong> 에서 등록된 리스크를 표로 봅니다.</p>
       <ul>

@@ -437,6 +437,23 @@ function rebuildUsedMasterIds(){
 }
 // 대시보드·보고서용 매장 목록: 사용중지 + 데이터 없음인 매장만 뺌
 function visibleStores(list){ return list.filter(s=>isActiveItem(s) || _usedStoreIds.has(s.id)); }
+// (2026-12-29) 매장은 브랜드 소속(stores.brand_id). 모든 계열사·브랜드에서 사용 가능.
+// SQL 적용 전(또는 brand_id가 비어 있는 옛 매장)은 예전처럼 '유통 → 리테일' 매장으로 취급한다.
+function storesOfBrand(brandId){
+  if(brandId==null || brandId==='') return [];
+  const b=allBrands.find(x=>x.id==brandId); if(!b) return [];
+  const legacyRetail = allDiv.find(d=>d.id===b.division_id)?.name==='유통' && b.name==='리테일';
+  return allStores.filter(st=> st.brand_id!=null ? st.brand_id===b.id : (legacyRetail && st.division_id===b.division_id));
+}
+// 화면 표시용 "브랜드 · 매장" (매장이 없으면 브랜드만)
+function brandStoreLabel(r,empty='-'){
+  const b=r.brands?.name||'';
+  const st=r.stores?.name?storeDisplayName(r.stores.name):'';
+  if(b && st) return `${b} · ${st}`;
+  return b||st||empty;
+}
+// 이름에 쓰면 화면을 깨뜨리거나 악성 코드가 될 수 있는 문자 — 회원이 입력하는 이름이므로 차단(DB도 같은 규칙)
+const MASTER_NAME_BAD_CHARS=/[<>"'&`]/;
 function updateMasterNav(){
   const el=document.getElementById('nav-master');
   if(el) el.style.display=(isAdminUser()||myDivisionId()!=null)?'':'none';
@@ -470,14 +487,22 @@ function renderMasterPage(){
   const brands=allBrands.filter(b=>b.division_id===divId && (admin || !(divObj.name==='유통' && b.name==='기타')));
   brandBody.innerHTML=masterRowsHtml('brand',brands,brandCnt);
   document.getElementById('ms-brand-cnt').textContent=`${brands.length}개 (사용중지 ${brands.filter(b=>!isActiveItem(b)).length}개)`;
-  if(divObj.name==='유통'){
-    const stores=allStores.filter(s=>s.division_id===divId);
-    storeCard.style.display='';
-    document.getElementById('ms-store-body').innerHTML=masterRowsHtml('store',stores,storeCnt);
-    document.getElementById('ms-store-cnt').textContent=`${stores.length}개 (사용중지 ${stores.filter(s=>!isActiveItem(s)).length}개)`;
-  } else {
-    storeCard.style.display='none';
-  }
+  // 매장: 모든 계열사에서 사용. 위의 브랜드 중 하나를 골라 그 브랜드의 매장을 관리
+  storeCard.style.display='';
+  const sbSel=document.getElementById('ms-store-brand');
+  const sbPrev=sbSel.value;
+  const storeBrands=brands.filter(b=>isActiveItem(b) || storesOfBrand(b.id).length);
+  sbSel.innerHTML=storeBrands.length
+    ? storeBrands.map(b=>{const n=storesOfBrand(b.id).length;return `<option value="${b.id}">${escapeHTML(b.name)}${n?` (${n})`:''}</option>`;}).join('')
+    : '<option value="">(브랜드 없음)</option>';
+  if(sbPrev && storeBrands.some(b=>String(b.id)===sbPrev)) sbSel.value=sbPrev;
+  const sbId=Number(sbSel.value)||null;
+  const stores=sbId?storesOfBrand(sbId):[];
+  document.getElementById('ms-store-body').innerHTML=sbId
+    ? masterRowsHtml('store',stores,storeCnt)
+    : '<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:24px;font-size:12px">먼저 브랜드/조직을 추가해주세요</td></tr>';
+  document.getElementById('ms-store-cnt').textContent=`${stores.length}개 (사용중지 ${stores.filter(s=>!isActiveItem(s)).length}개)`;
+  document.getElementById('ms-store-add').disabled=!sbId;
   if(msEditing){ const inp=document.getElementById('ms-edit-input'); if(inp){ inp.focus(); inp.select(); } }
 }
 function masterRowsHtml(type,list,cntMap){
@@ -510,17 +535,19 @@ function masterRowsHtml(type,list,cntMap){
   }).join('');
 }
 // 화면 안내용 검사(진짜 검사는 DB가 다시 함). 문제가 없으면 null
-function validateMasterName(type,name,divId,selfId){
+function validateMasterName(type,name,divId,selfId,brandId){
   if(!name) return '이름을 입력해주세요';
   if(name.length>40) return '이름은 40자 이내로 입력해주세요';
-  const list=(type==='brand'?allBrands:allStores).filter(x=>x.division_id===divId && x.id!==selfId);
+  if(MASTER_NAME_BAD_CHARS.test(name)) return '이름에 < > " \' & ` 문자는 쓸 수 없습니다';
+  // 브랜드는 같은 계열사 안에서, 매장은 같은 브랜드 안에서 이름이 겹치면 안 됨
+  const list=(type==='brand'?allBrands.filter(x=>x.division_id===divId):storesOfBrand(brandId)).filter(x=>x.id!==selfId);
   if(list.some(x=>(x.name||'').trim().toLowerCase()===name.toLowerCase()))
-    return `같은 계열사에 이미 '${name}' 이름이 있습니다${list.find(x=>(x.name||'').trim().toLowerCase()===name.toLowerCase() && !isActiveItem(x))?' (사용중지 상태 — 목록에서 다시 사용을 눌러주세요)':''}`;
+    return `같은 ${type==='brand'?'계열사':'브랜드'}에 이미 '${name}' 이름이 있습니다${list.find(x=>(x.name||'').trim().toLowerCase()===name.toLowerCase() && !isActiveItem(x))?' (사용중지 상태 — 목록에서 다시 사용을 눌러주세요)':''}`;
   if(type==='store'){
     // 화면·엑셀에서는 소속(뉴코아/NC/2001/팩토리)을 뺀 이름으로 매장을 구분하므로 그 이름도 겹치면 안 됨
     const disp=storeDisplayName(name);
     const dup=list.find(x=>storeDisplayName(x.name)===disp);
-    if(dup) return `화면에 '${disp}'(으)로 보이는 매장이 이미 있습니다: ${dup.name}`;
+    if(dup) return `이 브랜드에 화면상 '${disp}'(으)로 보이는 매장이 이미 있습니다: ${dup.name}`;
   }
   if(!isAdminUser()){
     if(type==='brand' && LOCKED_BRAND_NAMES.includes(name)) return `'${name}' 이름은 사이트 기능에 쓰여 관리자만 사용할 수 있습니다`;
@@ -530,7 +557,7 @@ function validateMasterName(type,name,divId,selfId){
 }
 function masterErrMsg(error){
   const m=error?.message||'';
-  if(/active|updated_by|updated_at/.test(m) && /column|schema/i.test(m)) return '서버 설정(SQL)이 아직 적용되지 않았습니다. 관리자에게 문의해주세요';
+  if(/active|updated_by|updated_at|brand_id/.test(m) && /column|schema/i.test(m)) return '서버 설정(SQL)이 아직 적용되지 않았습니다. 관리자에게 문의해주세요';
   if(error?.code==='42501' || /row-level security/i.test(m)) return '권한이 없습니다 (본인 계열사만 변경할 수 있습니다)';
   if(/[가-힣]/.test(m)) return m; // DB 안전장치가 보낸 한국어 안내 그대로
   return '저장 실패: '+m;
@@ -540,16 +567,20 @@ async function addMasterItem(type){
   if(!canManageDiv(divId)){ showToast('본인 계열사만 추가할 수 있습니다'); return; }
   const input=document.getElementById(`ms-${type}-new`);
   const name=(input.value||'').trim();
-  const err=validateMasterName(type,name,divId,null);
+  const storeBrandId = type==='store' ? (Number(document.getElementById('ms-store-brand')?.value)||null) : null;
+  if(type==='store' && !storeBrandId){ showToast('매장을 등록할 브랜드/조직을 먼저 골라주세요'); return; }
+  const err=validateMasterName(type,name,divId,null,storeBrandId);
   if(err){ showToast(err); return; }
   const divObj=allDiv.find(d=>d.id===divId);
   if(type==='brand' && divObj?.name==='외식' &&
      !confirm(`외식 브랜드는 외식BG 자동연동과 이름이 정확히 같아야 연결됩니다.\n추가한 뒤에는 관리자만 이름을 바꿀 수 있습니다.\n\n'${name}'을(를) 추가할까요?`)) return;
   const table=type==='brand'?'brands':'stores';
-  const list=(type==='brand'?allBrands:allStores).filter(x=>x.division_id===divId);
+  const list=(type==='brand'?allBrands.filter(x=>x.division_id===divId):storesOfBrand(storeBrandId));
   const nextOrder=list.reduce((m,x)=>Math.max(m,x.sort_order||0),0)+1;
   const btn=document.getElementById(`ms-${type}-add`); if(btn) btn.disabled=true;
-  const {error}=await sb.from(table).insert({name,division_id:divId,sort_order:nextOrder});
+  const row={name,division_id:divId,sort_order:nextOrder};
+  if(type==='store') row.brand_id=storeBrandId;
+  const {error}=await sb.from(table).insert(row);
   if(btn) btn.disabled=false;
   if(error){ showToast(masterErrMsg(error)); return; }
   input.value='';
@@ -565,7 +596,7 @@ async function saveMasterEdit(){
   const item=list.find(x=>x.id===id); if(!item){ cancelMasterEdit(); return; }
   const name=(document.getElementById('ms-edit-input')?.value||'').trim();
   if(name===item.name){ cancelMasterEdit(); return; }
-  const err=validateMasterName(type,name,item.division_id,id);
+  const err=validateMasterName(type,name,item.division_id,id, type==='store' ? (item.brand_id ?? Number(document.getElementById('ms-store-brand')?.value)) : null);
   if(err){ showToast(err); return; }
   const cnt=allRisks.filter(r=>(type==='brand'?r.brand_id:r.store_id)===id).length;
   if(cnt>0 && !confirm(`'${item.name}' → '${name}'\n\n이 항목에 연결된 데이터 ${cnt}건의 표시 이름도 함께 바뀝니다. 바꿀까요?`)) return;
@@ -813,17 +844,17 @@ function isBrandDetailView(){
   if(!activeDiv) return false;
   const brandVal=document.getElementById('f-brand')?.value;
   if(!brandVal) return false;
-  const brandObj=allBrands.find(b=>b.id==brandVal);
-  if(activeDiv==='유통' && brandObj?.name==='리테일') return false;
+  if(isRetailStoreView()) return false; // 매장이 등록된 브랜드는 매장별 측정판을 보여줌
   return true;
 }
 // 유통 계열사에서 '리테일' 브랜드를 골라 보고 있는지 — true면 측정판을 매장별로 바꾸고
 // 감사 KPI 4장은 숨기되(그룹 전체 집계라 매장 단위와 안 맞음), 조치사항 판은 그대로 필터링해 보여준다.
+// (2026-12-29) 이름은 예전 그대로지만, 이제 '리테일'뿐 아니라 "매장이 등록된 모든 브랜드"에 적용됨
 function isRetailStoreView(){
-  if(activeDiv!=='유통') return false;
+  if(!activeDiv) return false;
   const brandVal=document.getElementById('f-brand')?.value;
-  const brandObj=allBrands.find(b=>b.id==brandVal);
-  return brandObj?.name==='리테일';
+  if(!brandVal) return false;
+  return visibleStores(storesOfBrand(brandVal)).length>0;
 }
 function gradeTier(cnt){
   if(cnt<=0) return 'B';
@@ -996,9 +1027,8 @@ function getFiltered(){
   const cat=document.getElementById('f-cat').value;
   const sub=document.getElementById('f-sub')?.value;
   const grade=document.getElementById('f-grade').value;
-  // 매장 필터: 유통 + 리테일일 때만 적용
-  const brandObj=allBrands.find(b=>b.id==brand);
-  const storeApplies = activeDiv==='유통' && brandObj?.name==='리테일';
+  // 매장 필터: 매장이 등록된 브랜드를 골랐을 때만 적용
+  const storeApplies = isRetailStoreView();
   const store = storeApplies ? document.getElementById('f-store')?.value : '';
   return (snapshotRisks||allRisks).filter(r=>{
     if(activeDiv && r.divisions?.name!==activeDiv) return false;
@@ -1024,19 +1054,18 @@ function updateFbarSelects(){
   set('f-div',main);
   set('f-brand',!main);
   set('f-grade',!main);
-  // 매장 필터: 유통 + 리테일 선택 시만 노출
+  // 매장 필터: 매장이 등록된 브랜드를 골랐을 때만 노출
   const brandVal=document.getElementById('f-brand')?.value;
-  const brandObj=allBrands.find(b=>b.id==brandVal);
-  const showStore = activeDiv==='유통' && brandObj?.name==='리테일';
+  const showStore = isRetailStoreView();
   set('f-store', showStore);
   const fs=document.getElementById('f-store');
   if(fs){
     if(showStore){
-      // 옵션이 비어있으면 채움 (전체 매장 옵션 외 0개일 때만)
-      if(fs.options.length<=1){
-        const divObj=allDiv.find(d=>d.name==='유통');
-        const stores=divObj?visibleStores(allStores.filter(s=>s.division_id===divObj.id)):[];
+      // 브랜드가 바뀌었거나 목록이 비어 있으면 그 브랜드의 매장으로 다시 채움
+      if(fs.options.length<=1 || fs.dataset.brand!==String(brandVal)){
+        const stores=visibleStores(storesOfBrand(brandVal));
         fs.innerHTML='<option value="">전체 매장</option>'+stores.map(s=>`<option value="${s.id}">${storeDisplayName(s.name)}</option>`).join('');
+        fs.dataset.brand=String(brandVal);
       }
     } else {
       fs.value='';
@@ -1143,7 +1172,7 @@ function showSlaPopover(){
               <td style="white-space:nowrap">${fmtD(r.registered_at)}</td>
               <td style="color:#ea580c;font-weight:700">${elapsed}일</td>
               <td>${r.risk_categories?.name||'-'}${r.risk_subcategories?.name?' / '+r.risk_subcategories.name:''}</td>
-              <td>${r.brands?.name||'-'}</td>
+              <td>${brandStoreLabel(r)}</td>
               <td style="text-align:center">${rowCnt(r)}</td>
             </tr>`;
           }).join('')}
@@ -1192,7 +1221,7 @@ function showKpiPopover(triggerId,type){
           ${list.map(r=>`<tr onclick="hideKpiPopover();openEdit('${r.id}')">
             <td style="white-space:nowrap">${fmtD(r.registered_at)}</td>
             <td>${r.risk_categories?.name||'-'}${r.risk_subcategories?.name?' / '+r.risk_subcategories.name:''}</td>
-            <td>${r.brands?.name||'-'}</td>
+            <td>${brandStoreLabel(r)}</td>
             <td style="text-align:center">${cfg.amount?fmtWon(r.amount||0):rowCnt(r)}</td>
           </tr>`).join('')}
         </tbody>
@@ -1550,9 +1579,8 @@ function renderMatrix(risks){
 
   let entities, entityLabel;
   if(isRetailStoreView()){
-    // 유통 - 리테일 뷰: 브랜드 단위 대신 매장 단위로 측정판을 구성
-    const distDivObj=allDiv.find(d=>d.name==='유통');
-    const stores=distDivObj?visibleStores(allStores.filter(s=>s.division_id===distDivObj.id && !storeDisplayName(s.name).startsWith('포항'))):[];
+    // 매장이 등록된 브랜드 뷰: 브랜드 단위 대신 그 브랜드의 매장 단위로 측정판을 구성('포항' 매장 제외)
+    const stores=visibleStores(storesOfBrand(document.getElementById('f-brand')?.value).filter(s=>!storeDisplayName(s.name).startsWith('포항')));
     entities=stores.map(s=>({id:s.id,name:storeDisplayName(s.name),store:true}));
     entityLabel='매장';
   } else if(scopeDivObj){
@@ -1610,8 +1638,10 @@ function renderMatrix(risks){
   // 데이터 없는 법인/브랜드는 맨 아래
   const sorted=[...rowsData].sort((a,b)=>(b.avgScore??-1)-(a.avgScore??-1) || a.fCount-b.fCount);
   const drillDivId=scopeDivObj?scopeDivObj.id:null;
-  const distDivId=allDiv.find(d=>d.name==='유통')?.id||null;
-  const retailBrandId=allBrands.find(b=>b.division_id===distDivId && b.name==='리테일')?.id||null;
+  // 매장별 측정판일 때 칸을 누르면 그 매장의 브랜드로 리스트를 열도록
+  const storeBrandObj=allBrands.find(b=>b.id==document.getElementById('f-brand')?.value)||null;
+  const distDivId=storeBrandObj?.division_id||null;
+  const retailBrandId=storeBrandObj?.id||null;
 
   body.innerHTML=sorted.map((row,i)=>{
     const dim=!row.overall;
@@ -1989,7 +2019,7 @@ function renderHighMain(risks){
   b.innerHTML=list.map(r=>`
     <tr onclick="openEdit('${r.id}')">
       <td style="white-space:nowrap">${fmtD(r.registered_at)}</td>
-      <td>${r.divisions?.name||'-'}</td><td>${r.brands?.name||'-'}</td>
+      <td>${r.divisions?.name||'-'}</td><td>${brandStoreLabel(r)}</td>
       <td>${escapeHTML(r.title||'-')}</td><td>${stateBadge(r.item_state)}</td>
     </tr>`).join('');
   startHighRotate('high-ticker-main');
@@ -2004,7 +2034,7 @@ function renderHighDiv(risks){
   b.innerHTML=list.map(r=>`
     <tr onclick="openEdit('${r.id}')">
       <td style="white-space:nowrap">${fmtD(r.registered_at)}</td>
-      <td>${r.brands?.name||'-'}</td>
+      <td>${brandStoreLabel(r)}</td>
       <td>${escapeHTML(r.title||'-')}</td><td>${stateBadge(r.item_state)}</td>
     </tr>`).join('');
   startHighRotate('high-ticker-div');
@@ -2021,7 +2051,7 @@ function renderHighArea(risks){
   b.innerHTML=list.map(r=>`
     <tr onclick="openEdit('${r.id}')">
       <td style="white-space:nowrap">${fmtD(r.registered_at)}</td>
-      <td>${r.divisions?.name||'-'}</td><td>${r.brands?.name||'-'}</td>
+      <td>${r.divisions?.name||'-'}</td><td>${brandStoreLabel(r)}</td>
       <td>${escapeHTML(r.title||'-')}</td><td>${stateBadge(r.item_state)}</td>
     </tr>`).join('');
   startHighRotate('high-ticker-area');
@@ -2177,11 +2207,12 @@ function csvField(v){
 function exportCSV(){
   const risks=getListRisks();
   if(!risks.length){ showToast('내려받을 데이터가 없습니다'); return; }
-  const header=['등록일','계열사','브랜드/조직','영역 대분류','영역 중분류','리스크명','상태','건수','조치사항','비고'];
+  const header=['등록일','계열사','브랜드/조직','매장','영역 대분류','영역 중분류','리스크명','상태','건수','조치사항','비고'];
   const rows=risks.map(r=>[
     fmtD(r.registered_at),
     r.divisions?.name||'',
     r.brands?.name||'',
+    r.stores?.name?storeDisplayName(r.stores.name):'',
     r.risk_categories?.name||'',
     r.risk_subcategories?.name||'',
     r.title||'',
@@ -2205,7 +2236,7 @@ function renderList(){
   b.innerHTML=slice.length?slice.map(r=>{
     return `<tr onclick="openEdit('${r.id}')">
       <td style="white-space:nowrap">${fmtD(r.registered_at)}</td>
-      <td>${r.divisions?.name||'-'}</td><td>${r.brands?.name||'-'}</td>
+      <td>${r.divisions?.name||'-'}</td><td>${brandStoreLabel(r)}</td>
       <td>${r.risk_categories?.name||'-'}</td><td>${r.risk_subcategories?.name||'-'}</td>
       <td>${escapeHTML(r.title||'-')}</td>
       <td>${stateBadge(r.item_state)}</td>
@@ -2460,7 +2491,7 @@ function buildDataSummary(divFilter){
   if(hi.length){
     L.push('[D(위험) 등급 항목 (최근 10건)]');
     hi.forEach(r=>{
-      L.push(`- [${r.divisions?.name||'-'}/${r.brands?.name||'-'}] ${r.risk_categories?.name||'-'}${r.risk_subcategories?.name?'/'+r.risk_subcategories.name:''}: ${r.title} (등록 ${r.registered_at||'-'}, 상태 ${r.item_state||'-'})`);
+      L.push(`- [${r.divisions?.name||'-'}/${brandStoreLabel(r)}] ${r.risk_categories?.name||'-'}${r.risk_subcategories?.name?'/'+r.risk_subcategories.name:''}: ${r.title} (등록 ${r.registered_at||'-'}, 상태 ${r.item_state||'-'})`);
     });
   }
   return L.join('\n');
@@ -2594,16 +2625,16 @@ function onPBrand(){
   const brandObj=allBrands.find(b=>b.id==brandId);
   toggleStoreDropdown('p',divObj,brandObj,divId);
 }
-// 매장(소분류)은 '유통' + '리테일' 조합에서만 노출
+// 매장은 "매장이 등록된 브랜드"를 골랐을 때만 노출(2026-12-29: 유통-리테일 전용 → 모든 브랜드)
 function toggleStoreDropdown(prefix, divObj, brandObj, divId){
   const wrap=document.getElementById(`${prefix}-store-wrap`);
   const sel=document.getElementById(`${prefix}-store`);
   if(!wrap||!sel) return;
-  if(divObj?.name==='유통' && brandObj?.name==='리테일'){
-    // 사용중지 매장은 빼되, 수정 중인 기록에 이미 들어 있는 매장은 남김
-    const keepId = prefix==='m' ? allRisks.find(x=>x.id==editId)?.store_id
-                 : prefix==='ie' ? allRisks.find(x=>x.id==inlineEditId)?.store_id : null;
-    const stores=inputOnly(allStores.filter(s=>s.division_id==divId), keepId);
+  // 사용중지 매장은 빼되, 수정 중인 기록에 이미 들어 있는 매장은 남김
+  const keepId = prefix==='m' ? allRisks.find(x=>x.id==editId)?.store_id
+               : prefix==='ie' ? allRisks.find(x=>x.id==inlineEditId)?.store_id : null;
+  const stores=brandObj?inputOnly(storesOfBrand(brandObj.id), keepId):[];
+  if(stores.length){
     sel.innerHTML='<option value="">선택 (선택사항)</option>'+stores.map(s=>`<option value="${s.id}">${storeDisplayName(s.name)}</option>`).join('');
     wrap.classList.remove('hidden-fg');
   } else {
@@ -2742,7 +2773,7 @@ async function downloadBulkTemplate(){
     {header:'등록일(YYYY-MM-DD) *',key:'date',width:22},
     {header:'계열사 *',key:'div',width:14},
     {header:'브랜드/조직',key:'brand',width:22},
-    {header:'매장(유통+리테일 선택 시에만)',key:'store',width:24},
+    {header:'매장(선택사항)',key:'store',width:24},
     {header:'영역 대분류 *',key:'cat',width:20},
     {header:'영역 중분류',key:'sub',width:24},
     {header:'리스크명 *',key:'title',width:36},
@@ -2847,20 +2878,23 @@ async function downloadBulkTemplate(){
     wb.definedNames.add(`_참조!$${L}$2:$${L}$2`,'_external');
     col++;
   }
-  // 매장 목록 ('유통' 계열사 소속 매장 전체 — 브랜드가 '리테일'일 때만 입력)
-  {
-    const distDiv=allDiv.find(d=>d.name==='유통');
-    const stores=distDiv?inputOnly(allStores.filter(s=>s.division_id===distDiv.id)):[];
-    const L=colToLetter(col);
-    ref.getCell(`${L}1`).value='__매장__';
-    if(stores.length){
-      stores.forEach((s,i)=>{ ref.getCell(`${L}${i+2}`).value=storeDisplayName(s.name); });
-      wb.definedNames.add(`_참조!$${L}$2:$${L}$${stores.length+1}`,'_stores');
-    } else {
-      wb.definedNames.add(blankRange,'_stores');
-    }
-    col++;
-  }
+  // 매장 목록 — 브랜드마다 하나씩 "_m_계열사_브랜드" 이름으로 만들어 두고, 매장 칸은 고른 계열사·브랜드의 목록을 보여줌.
+  // 매장이 없는 브랜드는 빈 목록을 가리키게 해 둠(그래야 드롭다운이 오류 없이 비어 보임). (2026-12-29: 모든 브랜드로 확대)
+  allDiv.forEach(div=>{
+    inputOnly(visibleBrands(allBrands.filter(b=>b.division_id===div.id))).forEach(b=>{
+      const nm=`_m_${sanitizeName(div.name)}_${sanitizeName(b.name)}`;
+      const stores=inputOnly(storesOfBrand(b.id));
+      if(stores.length){
+        const L=colToLetter(col);
+        ref.getCell(`${L}1`).value=`__매장_${div.name}_${b.name}`;
+        stores.forEach((s,i)=>{ ref.getCell(`${L}${i+2}`).value=storeDisplayName(s.name); });
+        wb.definedNames.add(`_참조!$${L}$2:$${L}$${stores.length+1}`,nm);
+        col++;
+      } else {
+        wb.definedNames.add(blankRange,nm);
+      }
+    });
+  });
 
   // 3) 입력 시트에 데이터 검증 적용 (행 2 ~ 501)
   // 주의: 계열사/대분류/조치구분/징계유형/외부노출처럼 모든 행에 동일한 목록이 적용되는 컬럼은
@@ -2880,8 +2914,8 @@ async function downloadBulkTemplate(){
   for(let r=2; r<=ROWS+1; r++){
     ws.getCell(`A${r}`).numFmt='yyyy-mm-dd';
     ws.getCell(`C${r}`).dataValidation={type:'list',allowBlank:true,formulae:[`INDIRECT("_b_"&SUBSTITUTE(B${r}," ","_"))`]};
-    // 매장: 계열사='유통' + 브랜드='리테일'일 때만 매장 목록을, 그 외에는 빈 목록을 보여줌(사실상 비활성)
-    ws.getCell(`D${r}`).dataValidation={type:'list',allowBlank:true,formulae:[`IF(AND(B${r}="유통",C${r}="리테일"),_stores,${blankRange})`]};
+    // 매장: 고른 계열사·브랜드에 등록된 매장 목록(없으면 빈 목록)
+    ws.getCell(`D${r}`).dataValidation={type:'list',allowBlank:true,formulae:[`INDIRECT("_m_"&SUBSTITUTE(B${r}," ","_")&"_"&SUBSTITUTE(C${r}," ","_"))`]};
     ws.getCell(`F${r}`).dataValidation={type:'list',allowBlank:true,formulae:[`INDIRECT("_s_"&SUBSTITUTE(E${r}," ","_"))`]};
     ws.getCell(`H${r}`).dataValidation={type:'list',allowBlank:true,formulae:[`INDIRECT("_st_"&SUBSTITUTE(E${r}," ","_"))`]};
     ws.getCell(`N${r}`).dataValidation={type:'list',allowBlank:true,formulae:[`INDIRECT("_v_"&SUBSTITUTE(E${r}," ","_"))`]};
@@ -2898,7 +2932,7 @@ async function downloadBulkTemplate(){
     '3. 계열사 / 브랜드 / 매장 / 영역 대분류 / 영역 중분류 / 상태 / 조치구분 / 위반유형 / 징계유형은 드롭다운에서 선택하세요.',
     '4. 브랜드는 계열사를, 영역 중분류·위반유형·상태는 영역 대분류를 먼저 선택하면 자동 필터됩니다(대분류를 먼저 선택하지 않으면 목록이 비어 있습니다).',
     '4-1. 위반유형은 영역 대분류에 목록이 있으면 필수입니다. 단 \'IP\'는 위반유형 목록이 없어 선택하지 않습니다(공란으로 두세요).',
-    '4-2. 매장(브랜드 바로 오른쪽 열)은 계열사가 \'유통\', 브랜드/조직이 \'리테일\'일 때만 드롭다운에 목록이 뜹니다(선택사항). 그 외 조합에서는 목록이 비어 있으니 공란으로 두세요.',
+    '4-2. 매장(브랜드 바로 오른쪽 열)은 고른 브랜드/조직에 매장이 등록되어 있을 때만 드롭다운에 목록이 뜹니다(선택사항). 목록이 비어 있으면 공란으로 두세요. 매장 등록은 사이트의 \'매장·브랜드 관리\' 메뉴에서 합니다.',
     '5. 등록일은 YYYY-MM-DD 형식 (예: 2026-05-29).',
     '6. 건수는 0 이상 숫자로 입력하세요. (상태가 모니터링/발생/적발이면 모니터링 건수, 위반/완료/해결/조치완료면 위반 건수로 집계)',
     '6-1. 상태 옵션은 영역마다 다릅니다 — 부실채권: 발생/해결, 감사: 적발/조치완료, 중대재해: 발생/조치완료, 그 외 영역: 모니터링/위반/완료.',
@@ -3030,15 +3064,16 @@ async function handleBulkUpload(ev){
         else if(!isActiveItem(brandObj)) errs.push(`브랜드 '${brandName}'는 사용중지됨(매장·브랜드 관리에서 다시 사용 가능)`);
       }
 
-      // 매장 — '유통' + '리테일' 조합에서만 입력 가능(선택사항)
+      // 매장 — 매장이 등록된 브랜드에서만 입력 가능(선택사항). 화면 이름(소속 접두사 뺀 것) 또는 전체 이름으로 찾음
       let storeObj=null;
       if(storeName){
-        if(divObj?.name==='유통' && brandObj?.name==='리테일'){
-          storeObj=allStores.find(s=>s.division_id===divObj.id&&storeDisplayName(s.name)===storeName);
+        const brandStores=brandObj?storesOfBrand(brandObj.id):[];
+        if(brandStores.length){
+          storeObj=brandStores.find(s=>storeDisplayName(s.name)===storeName)||brandStores.find(s=>s.name===storeName);
           if(!storeObj) errs.push(`매장 '${storeName}'을 찾을 수 없음`);
           else if(!isActiveItem(storeObj)) errs.push(`매장 '${storeName}'은 사용중지됨(매장·브랜드 관리에서 다시 사용 가능)`);
         } else {
-          errs.push("매장은 계열사 '유통' + 브랜드 '리테일' 조합에서만 입력 가능");
+          errs.push(brandObj?`브랜드 '${brandObj.name}'에 등록된 매장이 없음(매장·브랜드 관리에서 먼저 등록)`:'매장을 입력하려면 브랜드/조직도 입력해야 함');
         }
       }
 
@@ -3199,7 +3234,7 @@ function renderRecentBody(){
     const isEd=inlineEditId===r.id;
     html+=`<tr class="${isEd?'ier-active':''}" onclick="startInlineEdit('${r.id}')">
       <td style="white-space:nowrap">${fmtD(r.registered_at)}</td>
-      <td>${r.divisions?.name||'-'}</td><td>${r.brands?.name||'-'}</td>
+      <td>${r.divisions?.name||'-'}</td><td>${brandStoreLabel(r)}</td>
       <td>${escapeHTML(r.title||'')}</td>
       <td>${stateBadge(r.item_state)}</td>
       <td style="text-align:center;font-weight:600">${rowCnt(r)}</td>
@@ -3217,8 +3252,8 @@ function buildInlineEditRow(r){
   let brands=inputOnly(visibleBrands(allBrands.filter(b=>b.division_id===r.divisions?.id)), r.brands?.id);
   // 기존에 '기타'로 등록된 리스크를 열었을 때 브랜드가 비워지지 않도록 현재 값은 목록에 유지
   if(r.brands?.id && !brands.some(b=>b.id===r.brands.id)) brands=[...brands, r.brands];
-  const showStore=r.divisions?.name==='유통' && r.brands?.name==='리테일';
-  const stores=showStore?inputOnly(allStores.filter(s=>s.division_id===r.divisions?.id), r.store_id):[];
+  const stores=r.brands?.id?inputOnly(storesOfBrand(r.brands.id), r.store_id):[];
+  const showStore=stores.length>0;
   const curStoreId=r.store_id||'';
   const ieCatName=(allCats.find(c=>c.id===r.risk_categories?.id)||{}).name||'';
   const ieVT=r.violation_type||'';
@@ -3241,7 +3276,7 @@ function buildInlineEditRow(r){
         </select>
       </div>
       <div class="fg ${showStore?'':'hidden-fg'}" id="ie-store-wrap">
-        <label class="flb">매장 (유통 전용)</label>
+        <label class="flb">매장</label>
         <select class="fc" id="ie-store">
           <option value="">선택 (선택사항)</option>
           ${stores.map(s=>`<option value="${s.id}" ${s.id==curStoreId?'selected':''}>${storeDisplayName(s.name)}</option>`).join('')}
@@ -3328,10 +3363,9 @@ function toggleIEStore(){
   const wrap=document.getElementById('ie-store-wrap');
   const sel=document.getElementById('ie-store');
   if(!wrap||!sel) return;
-  if(divObj?.name==='유통' && brandObj?.name==='리테일'){
-    // 사용중지 매장은 빼되, 수정 중인 기록에 이미 들어 있는 매장은 남김
-    const keepId = allRisks.find(x=>x.id==inlineEditId)?.store_id;
-    const stores=inputOnly(allStores.filter(s=>s.division_id==divId), keepId);
+  const keepId = allRisks.find(x=>x.id==inlineEditId)?.store_id;
+  const stores=brandObj?inputOnly(storesOfBrand(brandObj.id), keepId):[];
+  if(stores.length){
     sel.innerHTML='<option value="">선택 (선택사항)</option>'+stores.map(s=>`<option value="${s.id}">${storeDisplayName(s.name)}</option>`).join('');
     wrap.classList.remove('hidden-fg');
   } else {
@@ -3781,7 +3815,7 @@ async function downloadPPT(){
       const fill=i%2?RPT.BG:RPT.SURF;
       rows.push([
         {text:r.divisions?.name||'-',options:{color:RPT.TEXT,fill,align:'left',valign:'middle',fontSize:9}},
-        {text:r.brands?.name||'-',options:{color:RPT.TEXT,fill,align:'left',valign:'middle',fontSize:9}},
+        {text:brandStoreLabel(r),options:{color:RPT.TEXT,fill,align:'left',valign:'middle',fontSize:9}},
         {text:r.title||'-',options:{color:RPT.TEXT,fill,align:'left',valign:'middle',fontSize:9}},
         {text:r.discipline_name||'-',options:{color:RPT.TEXT,fill,align:'center',valign:'middle',fontSize:9}},
         {text:r.sentence||'-',options:{color:RPT.TEXT,fill,align:'center',valign:'middle',fontSize:9}},
@@ -3858,7 +3892,8 @@ async function downloadPPT(){
     if(dv.name==='유통'){
       // 유통(1): 리테일 매장 순위 — 한 장 (전체 높이 사용)
       const sl=pptx.addSlide(); head(sl,'유통 — 리테일 매장 순위','위반+완료 건수 많은 순');
-      const distStores=visibleStores(allStores.filter(s=>s.division_id===dv.id));
+      const retailB=allBrands.find(b=>b.division_id===dv.id && b.name==='리테일');
+      const distStores=retailB?visibleStores(storesOfBrand(retailB.id)):[];
       const storeRanks=distStores.map(s=>{
         const items=baseRisks.filter(r=>r.store_id===s.id);
         const viol=cViol(items);

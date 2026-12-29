@@ -577,7 +577,7 @@
         <div class="fgrid">
           <div class="fg"><label class="flb">계열사 *</label><select class="fc" id="p-div" onchange="onPDiv()"><option value="">선택</option></select></div>
           <div class="fg"><label class="flb">브랜드/조직</label><select class="fc" id="p-brand" onchange="onPBrand()"><option value="">선택 안 함</option></select></div>
-          <div class="fg hidden-fg" id="p-store-wrap"><label class="flb">매장 (유통 전용)</label><select class="fc" id="p-store"><option value="">선택 (선택사항)</option></select></div>
+          <div class="fg hidden-fg" id="p-store-wrap"><label class="flb">매장</label><select class="fc" id="p-store"><option value="">선택 (선택사항)</option></select></div>
           <div class="fg"><label class="flb">등록일 *</label><input type="date" class="fc" id="p-date"></div>
           <div class="fg"><label class="flb">영역 대분류 *</label><select class="fc" id="p-cat" onchange="onPCat()"><option value="">선택</option></select></div>
           <div class="fg"><label class="flb">영역 중분류</label><select class="fc" id="p-sub"><option value="">없음</option></select></div>
@@ -761,13 +761,17 @@
 
     <div class="card" id="ms-store-card">
       <div class="card-hd">
-        <div class="card-hd-left"><div class="card-ttl-bar"></div><span class="card-ttl">매장 (리테일)</span></div>
-        <span class="card-hint" id="ms-store-cnt">0개</span>
+        <div class="card-hd-left"><div class="card-ttl-bar"></div><span class="card-ttl">매장</span></div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="card-hint">브랜드/조직</span>
+          <select class="fc" id="ms-store-brand" style="width:auto;min-width:140px" onchange="msEditing=null;renderMasterPage()"></select>
+          <span class="card-hint" id="ms-store-cnt">0개</span>
+        </div>
       </div>
       <div class="card-bd">
-        <div style="font-size:11px;color:var(--text3);margin-bottom:8px">매장은 데이터 입력에서 '유통 → 리테일'을 골랐을 때 선택됩니다. 이름은 '뉴코아 강남점', 'NC 강서점'처럼 앞에 소속을 붙여 주세요(화면에는 소속을 뺀 이름이 표시됩니다).</div>
+        <div style="font-size:11px;color:var(--text3);margin-bottom:8px">브랜드/조직을 고른 뒤 그 브랜드의 매장을 등록하세요. 매장이 1개 이상 등록된 브랜드는 데이터 입력·엑셀 일괄등록에서 매장을 고를 수 있고, 대시보드에서 그 브랜드를 고르면 매장별 측정판과 매장 필터가 나타납니다.</div>
         <div style="display:flex;gap:8px;margin-bottom:12px">
-          <input class="fc" id="ms-store-new" maxlength="40" placeholder="새 매장 이름 (예: NC 강서점)" style="max-width:280px" onkeydown="if(event.key==='Enter')addMasterItem('store')">
+          <input class="fc" id="ms-store-new" maxlength="40" placeholder="새 매장 이름 (예: 강남점)" style="max-width:280px" onkeydown="if(event.key==='Enter')addMasterItem('store')">
           <button class="btn btn-red" id="ms-store-add" onclick="addMasterItem('store')">추가</button>
         </div>
         <div style="overflow:auto">
@@ -834,7 +838,7 @@
         <div class="fg"><label class="flb">영역 중분류</label><select class="fc" id="m-sub"><option value="">없음</option></select></div>
         <div class="fg full"><label class="flb">위반유형 *</label><select class="fc" id="m-violation-type" onchange="toggleAmountField('m',(allCats.find(c=>c.id==document.getElementById('m-cat').value)||{}).name,this.value)"><option value="">선택</option></select></div>
         <div class="fg amount-field-m hidden-fg"><label class="flb">금액 *</label><input type="number" class="fc" id="m-amount" placeholder="원 단위로 입력" min="0"></div>
-        <div class="fg hidden-fg" id="m-store-wrap"><label class="flb">매장 (유통 전용)</label><select class="fc" id="m-store"><option value="">선택 (선택사항)</option></select></div>
+        <div class="fg hidden-fg" id="m-store-wrap"><label class="flb">매장</label><select class="fc" id="m-store"><option value="">선택 (선택사항)</option></select></div>
         <div class="fg"><label class="flb">등록일 *</label><input type="date" class="fc" id="m-date"></div>
         <div class="fg full">
           <label class="flb">상태 *</label>
