@@ -384,18 +384,20 @@ async function loadMaster(prefetched){
     allCats.forEach(x=>{document.getElementById(id).innerHTML+=`<option value="${x.id}">${x.name}</option>`;});
   });
   // 영역별 특이사항 입력 폼의 브랜드 드롭다운 (계열사명 함께 표시)
-  const brandOptions=visibleBrands(allBrands).map(b=>{
+  const brandOptions=inputOnly(visibleBrands(allBrands)).map(b=>{
     const dv=allDiv.find(d=>d.id===b.division_id);
     return {id:b.id, name: dv?`${dv.name} - ${b.name}`:b.name};
   });
   fillSel('an-brand',brandOptions,'선택');
+  updateMasterNav(); // 매장·브랜드 관리 메뉴(관리자 또는 계열사 소속 회원에게만)
   fillSel('an-category',allCats,'선택 안 함');
 }
 
 // '유통'의 브랜드 목록에서 '기타'는 어디서도 노출하지 않음(다른 계열사의 '기타'는 그대로 둠)
 function visibleBrands(list){
   const distId=allDiv.find(d=>d.name==='유통')?.id;
-  return list.filter(b=>!(b.division_id===distId && b.name==='기타'));
+  // 사용중지된 브랜드는 연결된 데이터가 있을 때만 대시보드 등에 계속 보임(입력 목록은 inputOnly로 따로 걸러냄)
+  return list.filter(b=>!(b.division_id===distId && b.name==='기타') && (isActiveItem(b) || _usedBrandIds.has(b.id)));
 }
 // 유통 매장명 앞의 소속 접두사(뉴코아/NC/2001/팩토리)는 화면에 표시하지 않음
 function storeDisplayName(name){
@@ -405,6 +407,203 @@ function fillSel(id,items,ph){
   const el=document.getElementById(id); if(!el) return;
   el.innerHTML=`<option value="">${ph}</option>`;
   items.forEach(x=>{el.innerHTML+=`<option value="${x.id}">${x.name}</option>`;});
+}
+
+// ── 매장·브랜드 관리 (2026-12-29) ─────────────────────────────
+// 회원은 가입 때 고른 "본인 계열사"의 브랜드/조직·매장만 추가/이름수정/사용중지 가능, 관리자는 전체.
+// 진짜 권한 검사는 DB(migration_2026-12-29_master_manage.sql의 보안규칙·트리거)가 하고, 여기 검사는 안내용.
+// '사용중지'(active=false): 입력 화면 목록에서만 빠지고, 지난 데이터·통계·대시보드에는 그대로 남는다.
+// 잠금 이름: 외식 브랜드 전체(외식BG 자동연동이 브랜드 "이름"으로 매칭), 사이트 기능/보고서가 이름으로 쓰는
+//   '리테일'·'기타'·'의류'·'하이퍼', 측정판에서 빠지는 '포항…' 매장 → 관리자만 변경.
+const LOCKED_BRAND_NAMES=['리테일','기타','의류','하이퍼'];
+function isAdminUser(){ return currentUser?.email===ADMIN_EMAIL; }
+function myDivisionId(){ return allDiv.find(d=>d.name===currentUser?.division)?.id ?? null; }
+function canManageDiv(divId){ return isAdminUser() || (divId!=null && divId==myDivisionId()); }
+function isLockedBrand(b){
+  const dv=allDiv.find(d=>d.id===b.division_id);
+  return dv?.name==='외식' || LOCKED_BRAND_NAMES.includes(b.name);
+}
+function isLockedStore(s){ return (s.name||'').startsWith('포항'); }
+function isActiveItem(x){ return x.active!==false; } // SQL 적용 전(칸 없음)에는 모두 '사용'
+// 입력용 목록: 사용중지 항목은 빼되, 지금 열어 본 기록에 이미 들어 있는 값(keepId)은 남겨 값이 비지 않게 함
+function inputOnly(list,keepId){
+  return list.filter(x=>isActiveItem(x) || (keepId!=null && keepId!=='' && x.id==keepId));
+}
+// 데이터가 연결된 브랜드/매장 번호 — 사용중지했더라도 데이터가 있으면 대시보드에는 계속 보이게
+let _usedBrandIds=new Set(), _usedStoreIds=new Set();
+function rebuildUsedMasterIds(){
+  _usedBrandIds=new Set(); _usedStoreIds=new Set();
+  allRisks.forEach(r=>{ if(r.brand_id!=null) _usedBrandIds.add(r.brand_id); if(r.store_id!=null) _usedStoreIds.add(r.store_id); });
+}
+// 대시보드·보고서용 매장 목록: 사용중지 + 데이터 없음인 매장만 뺌
+function visibleStores(list){ return list.filter(s=>isActiveItem(s) || _usedStoreIds.has(s.id)); }
+function updateMasterNav(){
+  const el=document.getElementById('nav-master');
+  if(el) el.style.display=(isAdminUser()||myDivisionId()!=null)?'':'none';
+}
+
+let msEditing=null; // 이름 수정 중인 항목 {type:'brand'|'store', id}
+function renderMasterPage(){
+  const sel=document.getElementById('ms-div'); if(!sel) return;
+  const admin=isAdminUser();
+  const divs=admin?allDiv:allDiv.filter(d=>d.id===myDivisionId());
+  const prev=sel.value;
+  sel.innerHTML=divs.map(d=>`<option value="${d.id}">${escapeHTML(d.name)}</option>`).join('');
+  if(prev && divs.some(d=>String(d.id)===prev)) sel.value=prev;
+  sel.disabled=!admin; // 회원은 본인 계열사 고정
+  const divId=Number(sel.value)||null;
+  const divObj=allDiv.find(d=>d.id===divId);
+  const brandBody=document.getElementById('ms-brand-body');
+  const storeCard=document.getElementById('ms-store-card');
+  if(!divObj){
+    brandBody.innerHTML='<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:24px;font-size:12px">관리할 수 있는 계열사가 없습니다 (가입 시 계열사를 \'기타\'로 선택한 경우 관리자에게 문의)</td></tr>';
+    storeCard.style.display='none';
+    document.getElementById('ms-brand-cnt').textContent='0개';
+    return;
+  }
+  const brandCnt=new Map(), storeCnt=new Map();
+  allRisks.forEach(r=>{
+    if(r.brand_id!=null) brandCnt.set(r.brand_id,(brandCnt.get(r.brand_id)||0)+1);
+    if(r.store_id!=null) storeCnt.set(r.store_id,(storeCnt.get(r.store_id)||0)+1);
+  });
+  // 유통 '기타'는 사이트 어디에도 안 보이는 항목이라 관리자에게만 표시
+  const brands=allBrands.filter(b=>b.division_id===divId && (admin || !(divObj.name==='유통' && b.name==='기타')));
+  brandBody.innerHTML=masterRowsHtml('brand',brands,brandCnt);
+  document.getElementById('ms-brand-cnt').textContent=`${brands.length}개 (사용중지 ${brands.filter(b=>!isActiveItem(b)).length}개)`;
+  if(divObj.name==='유통'){
+    const stores=allStores.filter(s=>s.division_id===divId);
+    storeCard.style.display='';
+    document.getElementById('ms-store-body').innerHTML=masterRowsHtml('store',stores,storeCnt);
+    document.getElementById('ms-store-cnt').textContent=`${stores.length}개 (사용중지 ${stores.filter(s=>!isActiveItem(s)).length}개)`;
+  } else {
+    storeCard.style.display='none';
+  }
+  if(msEditing){ const inp=document.getElementById('ms-edit-input'); if(inp){ inp.focus(); inp.select(); } }
+}
+function masterRowsHtml(type,list,cntMap){
+  if(!list.length) return '<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:24px;font-size:12px">등록된 항목이 없습니다</td></tr>';
+  const admin=isAdminUser();
+  const fmtAt=s=>{ if(!s) return ''; const d=new Date(s); return `${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`; };
+  return list.map((x,i)=>{
+    const active=isActiveItem(x);
+    const locked=type==='brand'?isLockedBrand(x):isLockedStore(x);
+    const editing=msEditing && msEditing.type===type && msEditing.id===x.id;
+    const cnt=cntMap.get(x.id)||0;
+    const nameHtml=editing
+      ? `<input class="fc" id="ms-edit-input" maxlength="40" value="${escapeHTML(x.name)}" style="max-width:260px" onkeydown="if(event.key==='Enter')saveMasterEdit();if(event.key==='Escape')cancelMasterEdit()">`
+      : `${locked?'<span title="사이트 기능에 쓰이는 이름이라 관리자만 변경할 수 있습니다">🔒 </span>':''}${escapeHTML(x.name)}`;
+    const stateHtml=active
+      ? '<span style="color:#15803d;font-weight:600">사용</span>'
+      : '<span style="color:var(--text3);font-weight:600">사용중지</span>';
+    const changed=x.updated_by?`${escapeHTML(x.updated_by)} · ${fmtAt(x.updated_at)}`:'<span style="color:var(--text3)">-</span>';
+    let actions;
+    if(editing){
+      actions=`<button class="btn btn-red btn-sm" onclick="saveMasterEdit()">저장</button> <button class="btn btn-sm" onclick="cancelMasterEdit()">취소</button>`;
+    } else if(locked && !admin){
+      actions='<span style="color:var(--text3);font-size:11px">관리자만 변경</span>';
+    } else {
+      actions=`<button class="btn btn-sm" onclick="startMasterEdit('${type}',${x.id})">이름 수정</button> `+
+        (active?`<button class="btn btn-sm" onclick="toggleMasterActive('${type}',${x.id},false)">사용중지</button>`
+               :`<button class="btn btn-sm" onclick="toggleMasterActive('${type}',${x.id},true)">다시 사용</button>`);
+    }
+    return `<tr style="${active?'':'opacity:.55'}"><td>${i+1}</td><td>${nameHtml}</td><td>${stateHtml}</td><td>${cnt}건</td><td style="font-size:11px">${changed}</td><td style="white-space:nowrap">${actions}</td></tr>`;
+  }).join('');
+}
+// 화면 안내용 검사(진짜 검사는 DB가 다시 함). 문제가 없으면 null
+function validateMasterName(type,name,divId,selfId){
+  if(!name) return '이름을 입력해주세요';
+  if(name.length>40) return '이름은 40자 이내로 입력해주세요';
+  const list=(type==='brand'?allBrands:allStores).filter(x=>x.division_id===divId && x.id!==selfId);
+  if(list.some(x=>(x.name||'').trim().toLowerCase()===name.toLowerCase()))
+    return `같은 계열사에 이미 '${name}' 이름이 있습니다${list.find(x=>(x.name||'').trim().toLowerCase()===name.toLowerCase() && !isActiveItem(x))?' (사용중지 상태 — 목록에서 다시 사용을 눌러주세요)':''}`;
+  if(type==='store'){
+    // 화면·엑셀에서는 소속(뉴코아/NC/2001/팩토리)을 뺀 이름으로 매장을 구분하므로 그 이름도 겹치면 안 됨
+    const disp=storeDisplayName(name);
+    const dup=list.find(x=>storeDisplayName(x.name)===disp);
+    if(dup) return `화면에 '${disp}'(으)로 보이는 매장이 이미 있습니다: ${dup.name}`;
+  }
+  if(!isAdminUser()){
+    if(type==='brand' && LOCKED_BRAND_NAMES.includes(name)) return `'${name}' 이름은 사이트 기능에 쓰여 관리자만 사용할 수 있습니다`;
+    if(type==='store' && name.startsWith('포항')) return "'포항'으로 시작하는 매장은 관리자만 등록할 수 있습니다";
+  }
+  return null;
+}
+function masterErrMsg(error){
+  const m=error?.message||'';
+  if(/active|updated_by|updated_at/.test(m) && /column|schema/i.test(m)) return '서버 설정(SQL)이 아직 적용되지 않았습니다. 관리자에게 문의해주세요';
+  if(error?.code==='42501' || /row-level security/i.test(m)) return '권한이 없습니다 (본인 계열사만 변경할 수 있습니다)';
+  if(/[가-힣]/.test(m)) return m; // DB 안전장치가 보낸 한국어 안내 그대로
+  return '저장 실패: '+m;
+}
+async function addMasterItem(type){
+  const divId=Number(document.getElementById('ms-div').value)||null;
+  if(!canManageDiv(divId)){ showToast('본인 계열사만 추가할 수 있습니다'); return; }
+  const input=document.getElementById(`ms-${type}-new`);
+  const name=(input.value||'').trim();
+  const err=validateMasterName(type,name,divId,null);
+  if(err){ showToast(err); return; }
+  const divObj=allDiv.find(d=>d.id===divId);
+  if(type==='brand' && divObj?.name==='외식' &&
+     !confirm(`외식 브랜드는 외식BG 자동연동과 이름이 정확히 같아야 연결됩니다.\n추가한 뒤에는 관리자만 이름을 바꿀 수 있습니다.\n\n'${name}'을(를) 추가할까요?`)) return;
+  const table=type==='brand'?'brands':'stores';
+  const list=(type==='brand'?allBrands:allStores).filter(x=>x.division_id===divId);
+  const nextOrder=list.reduce((m,x)=>Math.max(m,x.sort_order||0),0)+1;
+  const btn=document.getElementById(`ms-${type}-add`); if(btn) btn.disabled=true;
+  const {error}=await sb.from(table).insert({name,division_id:divId,sort_order:nextOrder});
+  if(btn) btn.disabled=false;
+  if(error){ showToast(masterErrMsg(error)); return; }
+  input.value='';
+  showToast(`'${name}' 추가 완료`);
+  await refreshMasterData();
+}
+function startMasterEdit(type,id){ msEditing={type,id}; renderMasterPage(); }
+function cancelMasterEdit(){ msEditing=null; renderMasterPage(); }
+async function saveMasterEdit(){
+  if(!msEditing) return;
+  const {type,id}=msEditing;
+  const list=type==='brand'?allBrands:allStores;
+  const item=list.find(x=>x.id===id); if(!item){ cancelMasterEdit(); return; }
+  const name=(document.getElementById('ms-edit-input')?.value||'').trim();
+  if(name===item.name){ cancelMasterEdit(); return; }
+  const err=validateMasterName(type,name,item.division_id,id);
+  if(err){ showToast(err); return; }
+  const cnt=allRisks.filter(r=>(type==='brand'?r.brand_id:r.store_id)===id).length;
+  if(cnt>0 && !confirm(`'${item.name}' → '${name}'\n\n이 항목에 연결된 데이터 ${cnt}건의 표시 이름도 함께 바뀝니다. 바꿀까요?`)) return;
+  const {data,error}=await sb.from(type==='brand'?'brands':'stores').update({name}).eq('id',id).select('id');
+  if(error){ showToast(masterErrMsg(error)); return; }
+  if(!data||!data.length){ showToast('권한이 없습니다 (본인 계열사만 변경할 수 있습니다)'); return; }
+  msEditing=null;
+  showToast('이름 수정 완료');
+  await refreshMasterData();
+}
+async function toggleMasterActive(type,id,toActive){
+  const list=type==='brand'?allBrands:allStores;
+  const item=list.find(x=>x.id===id); if(!item) return;
+  const cnt=allRisks.filter(r=>(type==='brand'?r.brand_id:r.store_id)===id).length;
+  if(!toActive && !confirm(`'${item.name}'을(를) 사용중지할까요?\n\n· 데이터 입력·엑셀 양식의 목록에서 사라집니다\n· 지난 데이터(${cnt}건)와 통계는 그대로 남습니다\n· 언제든 '다시 사용'으로 되돌릴 수 있습니다`)) return;
+  const {data,error}=await sb.from(type==='brand'?'brands':'stores').update({active:toActive}).eq('id',id).select('id');
+  if(error){ showToast(masterErrMsg(error)); return; }
+  if(!data||!data.length){ showToast('권한이 없습니다 (본인 계열사만 변경할 수 있습니다)'); return; }
+  showToast(toActive?'다시 사용으로 바꿨습니다':'사용중지했습니다');
+  await refreshMasterData();
+}
+// 브랜드·매장만 다시 받아 화면 곳곳의 목록·이름에 반영
+async function refreshMasterData(){
+  const [b,st]=await Promise.all([
+    sb.from('brands').select('*').order('sort_order'),
+    sb.from('stores').select('*').order('sort_order').then(r=>r,()=>({data:null})),
+  ]);
+  if(!b.error && b.data) allBrands=b.data;
+  if(st && !st.error && st.data) allStores=st.data;
+  attachMaster(allRisks);   // 리스크에 붙은 브랜드/매장 이름 갱신
+  buildSnapshot();          // 월 스냅샷(복사본)에도 반영
+  fillSel('an-brand',inputOnly(visibleBrands(allBrands)).map(x=>{
+    const dv=allDiv.find(d=>d.id===x.division_id);
+    return {id:x.id, name: dv?`${dv.name} - ${x.name}`:x.name};
+  }),'선택');
+  const fs=document.getElementById('f-store'); if(fs) fs.innerHTML='<option value="">전체 매장</option>'; // 다음 표시 때 새로 채움
+  if(document.getElementById('p-div')?.value) onPDiv();
+  renderMasterPage();
 }
 
 // (2026-12-29 속도 개선) 예전엔 행마다 계열사·브랜드·영역·중분류·매장 표를 서버에서 붙여(join) 받았는데,
@@ -479,6 +678,7 @@ function processLoadedRisks(all){
   // 혹시 모를 중복은 id 기준으로 제거한다.
   const seen=new Set();
   allRisks=attachMaster(all.filter(r=>!seen.has(r.id) && seen.add(r.id)));
+  rebuildUsedMasterIds();
   // 등급 자동 계산 (DB 저장값 대신 규칙 기반 산정)
   computeAllGrades(allRisks);
   document.getElementById('conn-status').textContent=`데이터 ${allRisks.length}건`;
@@ -495,6 +695,7 @@ function renderCurrentPage(){
   if(currentPage==='list') renderList();
   else if(currentPage==='input') renderRecentBody();
   else if(currentPage==='admin') renderAdmin();
+  else if(currentPage==='master') renderMasterPage();
   else renderDash(getFiltered()); // dashboard 및 기타
 }
 
@@ -834,7 +1035,7 @@ function updateFbarSelects(){
       // 옵션이 비어있으면 채움 (전체 매장 옵션 외 0개일 때만)
       if(fs.options.length<=1){
         const divObj=allDiv.find(d=>d.name==='유통');
-        const stores=divObj?allStores.filter(s=>s.division_id===divObj.id):[];
+        const stores=divObj?visibleStores(allStores.filter(s=>s.division_id===divObj.id)):[];
         fs.innerHTML='<option value="">전체 매장</option>'+stores.map(s=>`<option value="${s.id}">${storeDisplayName(s.name)}</option>`).join('');
       }
     } else {
@@ -1351,7 +1552,7 @@ function renderMatrix(risks){
   if(isRetailStoreView()){
     // 유통 - 리테일 뷰: 브랜드 단위 대신 매장 단위로 측정판을 구성
     const distDivObj=allDiv.find(d=>d.name==='유통');
-    const stores=distDivObj?allStores.filter(s=>s.division_id===distDivObj.id && !storeDisplayName(s.name).startsWith('포항')):[];
+    const stores=distDivObj?visibleStores(allStores.filter(s=>s.division_id===distDivObj.id && !storeDisplayName(s.name).startsWith('포항'))):[];
     entities=stores.map(s=>({id:s.id,name:storeDisplayName(s.name),store:true}));
     entityLabel='매장';
   } else if(scopeDivObj){
@@ -1686,7 +1887,7 @@ function renderAreaNotesList(){
   if(pgnEl) pgnEl.innerHTML=buildPagination(areaNotePage,tp,page=>`areaNotePage=${page};renderAreaNotesList()`);
 }
 function buildAreaNoteEditRow(n){
-  let noteBrands=visibleBrands(allBrands);
+  let noteBrands=inputOnly(visibleBrands(allBrands), n.brand_id);
   // 기존에 '기타'로 등록된 항목을 열었을 때 브랜드가 비워지지 않도록 현재 값은 목록에 유지
   if(n.brand_id && !noteBrands.some(b=>b.id===n.brand_id)){
     const kb=allBrands.find(b=>b.id===n.brand_id);
@@ -2061,7 +2262,7 @@ function showPage(name,btn){
   if(btn) btn.classList.add('on');
   document.querySelectorAll('.page').forEach(e=>e.classList.remove('on'));
   document.getElementById('page-'+name).classList.add('on');
-  const crumbs={'dashboard':'대시보드','list':'모니터링 리스트','input':'데이터 입력','admin':'회원 관리','ai':'AI 분석'};
+  const crumbs={'dashboard':'대시보드','list':'모니터링 리스트','input':'데이터 입력','admin':'회원 관리','ai':'AI 분석','master':'매장·브랜드 관리'};
   document.getElementById('page-crumb').textContent=crumbs[name]||name;
   // 대시보드 페이지일 때만 상단 필터 표시
   const fbar=document.getElementById('main-fbar');
@@ -2070,6 +2271,10 @@ function showPage(name,btn){
   if(name==='list') setListTab(listTab);
   if(name==='input') renderRecentBody();
   if(name==='admin') renderAdmin();
+  if(name==='master'){
+    if(!isAdminUser() && myDivisionId()==null){ showToast('관리할 수 있는 계열사가 없습니다'); }
+    msEditing=null; renderMasterPage();
+  }
 }
 
 // ── 회원 관리 (관리자 전용) ─────────────────
@@ -2372,7 +2577,7 @@ function selectState(prefix,val){
 // ── 데이터 입력 ─────────────────────────────
 async function onPDiv(){
   const divId=document.getElementById('p-div').value;
-  const brands=visibleBrands(divId?allBrands.filter(b=>b.division_id==divId):[]);
+  const brands=inputOnly(visibleBrands(divId?allBrands.filter(b=>b.division_id==divId):[]));
   const el=document.getElementById('p-brand');
   el.innerHTML='<option value="">선택 안 함</option>';
   brands.forEach(b=>{el.innerHTML+=`<option value="${b.id}">${b.name}</option>`;});
@@ -2395,7 +2600,10 @@ function toggleStoreDropdown(prefix, divObj, brandObj, divId){
   const sel=document.getElementById(`${prefix}-store`);
   if(!wrap||!sel) return;
   if(divObj?.name==='유통' && brandObj?.name==='리테일'){
-    const stores=allStores.filter(s=>s.division_id==divId);
+    // 사용중지 매장은 빼되, 수정 중인 기록에 이미 들어 있는 매장은 남김
+    const keepId = prefix==='m' ? allRisks.find(x=>x.id==editId)?.store_id
+                 : prefix==='ie' ? allRisks.find(x=>x.id==inlineEditId)?.store_id : null;
+    const stores=inputOnly(allStores.filter(s=>s.division_id==divId), keepId);
     sel.innerHTML='<option value="">선택 (선택사항)</option>'+stores.map(s=>`<option value="${s.id}">${storeDisplayName(s.name)}</option>`).join('');
     wrap.classList.remove('hidden-fg');
   } else {
@@ -2580,7 +2788,7 @@ async function downloadBulkTemplate(){
   // 각 계열사의 브랜드, 각 영역 대분류의 영역 중분류를 가로로 배치
   let col=5; // E열부터
   allDiv.forEach(div=>{
-    const brands=visibleBrands(allBrands.filter(b=>b.division_id===div.id));
+    const brands=inputOnly(visibleBrands(allBrands.filter(b=>b.division_id===div.id)));
     if(brands.length===0) return;
     const L=colToLetter(col);
     ref.getCell(`${L}1`).value=div.name;
@@ -2642,7 +2850,7 @@ async function downloadBulkTemplate(){
   // 매장 목록 ('유통' 계열사 소속 매장 전체 — 브랜드가 '리테일'일 때만 입력)
   {
     const distDiv=allDiv.find(d=>d.name==='유통');
-    const stores=distDiv?allStores.filter(s=>s.division_id===distDiv.id):[];
+    const stores=distDiv?inputOnly(allStores.filter(s=>s.division_id===distDiv.id)):[];
     const L=colToLetter(col);
     ref.getCell(`${L}1`).value='__매장__';
     if(stores.length){
@@ -2819,6 +3027,7 @@ async function handleBulkUpload(ev){
       if(brandName && divObj){
         brandObj=allBrands.find(b=>b.division_id===divObj.id&&b.name===brandName);
         if(!brandObj) errs.push(`브랜드 '${brandName}'는 '${divName}'에 속하지 않음`);
+        else if(!isActiveItem(brandObj)) errs.push(`브랜드 '${brandName}'는 사용중지됨(매장·브랜드 관리에서 다시 사용 가능)`);
       }
 
       // 매장 — '유통' + '리테일' 조합에서만 입력 가능(선택사항)
@@ -2827,6 +3036,7 @@ async function handleBulkUpload(ev){
         if(divObj?.name==='유통' && brandObj?.name==='리테일'){
           storeObj=allStores.find(s=>s.division_id===divObj.id&&storeDisplayName(s.name)===storeName);
           if(!storeObj) errs.push(`매장 '${storeName}'을 찾을 수 없음`);
+          else if(!isActiveItem(storeObj)) errs.push(`매장 '${storeName}'은 사용중지됨(매장·브랜드 관리에서 다시 사용 가능)`);
         } else {
           errs.push("매장은 계열사 '유통' + 브랜드 '리테일' 조합에서만 입력 가능");
         }
@@ -3004,11 +3214,11 @@ function renderRecentBody(){
 function buildInlineEditRow(r){
   const curState=r.item_state||'';
   const subs=allSubs.filter(s=>s.category_id===r.risk_categories?.id);
-  let brands=visibleBrands(allBrands.filter(b=>b.division_id===r.divisions?.id));
+  let brands=inputOnly(visibleBrands(allBrands.filter(b=>b.division_id===r.divisions?.id)), r.brands?.id);
   // 기존에 '기타'로 등록된 리스크를 열었을 때 브랜드가 비워지지 않도록 현재 값은 목록에 유지
   if(r.brands?.id && !brands.some(b=>b.id===r.brands.id)) brands=[...brands, r.brands];
   const showStore=r.divisions?.name==='유통' && r.brands?.name==='리테일';
-  const stores=showStore?allStores.filter(s=>s.division_id===r.divisions?.id):[];
+  const stores=showStore?inputOnly(allStores.filter(s=>s.division_id===r.divisions?.id), r.store_id):[];
   const curStoreId=r.store_id||'';
   const ieCatName=(allCats.find(c=>c.id===r.risk_categories?.id)||{}).name||'';
   const ieVT=r.violation_type||'';
@@ -3104,7 +3314,7 @@ function cancelInline(){
 }
 function onIEDiv(){
   const divId=document.getElementById('ie-div').value;
-  const brands=visibleBrands(divId?allBrands.filter(b=>b.division_id==divId):[]);
+  const brands=inputOnly(visibleBrands(divId?allBrands.filter(b=>b.division_id==divId):[]), allRisks.find(x=>x.id==inlineEditId)?.brand_id);
   const el=document.getElementById('ie-brand');
   el.innerHTML='<option value="">선택 안 함</option>'+brands.map(b=>`<option value="${b.id}">${b.name}</option>`).join('');
   toggleIEStore();
@@ -3119,7 +3329,9 @@ function toggleIEStore(){
   const sel=document.getElementById('ie-store');
   if(!wrap||!sel) return;
   if(divObj?.name==='유통' && brandObj?.name==='리테일'){
-    const stores=allStores.filter(s=>s.division_id==divId);
+    // 사용중지 매장은 빼되, 수정 중인 기록에 이미 들어 있는 매장은 남김
+    const keepId = allRisks.find(x=>x.id==inlineEditId)?.store_id;
+    const stores=inputOnly(allStores.filter(s=>s.division_id==divId), keepId);
     sel.innerHTML='<option value="">선택 (선택사항)</option>'+stores.map(s=>`<option value="${s.id}">${storeDisplayName(s.name)}</option>`).join('');
     wrap.classList.remove('hidden-fg');
   } else {
@@ -3238,7 +3450,7 @@ function closeModal(){document.getElementById('mo-ov').classList.remove('open');
 function handleOvClick(e){if(e.target.id==='mo-ov') closeModal();}
 async function onMDiv(keepBrandId){
   const divId=document.getElementById('m-div').value;
-  let brands=visibleBrands(divId?allBrands.filter(b=>b.division_id==divId):[]);
+  let brands=inputOnly(visibleBrands(divId?allBrands.filter(b=>b.division_id==divId):[]), keepBrandId);
   // 기존에 '기타'로 등록된 리스크를 수정할 때 브랜드가 비워지지 않도록 현재 값은 목록에 유지
   if(keepBrandId && !brands.some(b=>b.id==keepBrandId)){
     const kb=allBrands.find(b=>b.id==keepBrandId);
@@ -3646,7 +3858,7 @@ async function downloadPPT(){
     if(dv.name==='유통'){
       // 유통(1): 리테일 매장 순위 — 한 장 (전체 높이 사용)
       const sl=pptx.addSlide(); head(sl,'유통 — 리테일 매장 순위','위반+완료 건수 많은 순');
-      const distStores=allStores.filter(s=>s.division_id===dv.id);
+      const distStores=visibleStores(allStores.filter(s=>s.division_id===dv.id));
       const storeRanks=distStores.map(s=>{
         const items=baseRisks.filter(r=>r.store_id===s.id);
         const viol=cViol(items);

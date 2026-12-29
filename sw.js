@@ -1,4 +1,4 @@
-const CACHE='eland-cro-v70';
+const CACHE='eland-cro-v71';
 const STATIC=[
   './',
   './index.html',

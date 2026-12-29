@@ -44,6 +44,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
       데이터 입력
     </button>
+    <button class="mgmt-item" id="nav-master" style="display:none" onclick="showPage('master',this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l1.5-5h15L21 9"/><path d="M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0z"/><path d="M5 13v8h14v-8"/></svg>
+      매장·브랜드 관리
+    </button>
     <button class="mgmt-item" onclick="showPage('ai',this)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l2.39 5.07L20 8l-4 3.9.94 5.5L12 14.77 7.06 17.4 8 11.9 4 8l5.61-.93L12 2z"/></svg>
       AI 분석
@@ -719,6 +723,63 @@
   </div>
 
   <!-- ════ 회원 관리 (관리자 전용) ════ -->
+  <!-- ════ 매장·브랜드 관리 (2026-12-29) — 회원은 본인 계열사만, 관리자는 전체 ════ -->
+  <div class="content page" id="page-master">
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-hd">
+        <div class="card-hd-left"><div class="card-ttl-bar"></div><span class="card-ttl">매장·브랜드 관리</span></div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="card-hint">계열사</span>
+          <select class="fc" id="ms-div" style="width:auto;min-width:120px" onchange="renderMasterPage()"></select>
+        </div>
+      </div>
+      <div class="card-bd" style="font-size:12px;color:var(--text2);line-height:1.7">
+        · 본인 계열사의 브랜드/조직과 매장을 <b>추가</b>하거나 <b>이름을 수정</b>할 수 있습니다.<br>
+        · 더 이상 쓰지 않는 항목은 <b>사용중지</b>하면 입력 화면에서 사라집니다. 지난 데이터와 통계는 그대로 남고, 언제든 <b>다시 사용</b>할 수 있습니다.<br>
+        · 🔒 표시 항목은 외식BG 자동연동·보고서 등 사이트 기능에 쓰이는 이름이라 관리자만 변경할 수 있습니다.
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-hd">
+        <div class="card-hd-left"><div class="card-ttl-bar"></div><span class="card-ttl">브랜드/조직</span></div>
+        <span class="card-hint" id="ms-brand-cnt">0개</span>
+      </div>
+      <div class="card-bd">
+        <div style="display:flex;gap:8px;margin-bottom:12px">
+          <input class="fc" id="ms-brand-new" maxlength="40" placeholder="새 브랜드/조직 이름" style="max-width:280px" onkeydown="if(event.key==='Enter')addMasterItem('brand')">
+          <button class="btn btn-red" id="ms-brand-add" onclick="addMasterItem('brand')">추가</button>
+        </div>
+        <div style="overflow:auto">
+          <table class="tbl">
+            <thead><tr><th style="width:44px">순서</th><th>이름</th><th style="width:80px">상태</th><th style="width:90px">연결 데이터</th><th style="width:170px">최근 변경</th><th style="width:170px">작업</th></tr></thead>
+            <tbody id="ms-brand-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" id="ms-store-card">
+      <div class="card-hd">
+        <div class="card-hd-left"><div class="card-ttl-bar"></div><span class="card-ttl">매장 (리테일)</span></div>
+        <span class="card-hint" id="ms-store-cnt">0개</span>
+      </div>
+      <div class="card-bd">
+        <div style="font-size:11px;color:var(--text3);margin-bottom:8px">매장은 데이터 입력에서 '유통 → 리테일'을 골랐을 때 선택됩니다. 이름은 '뉴코아 강남점', 'NC 강서점'처럼 앞에 소속을 붙여 주세요(화면에는 소속을 뺀 이름이 표시됩니다).</div>
+        <div style="display:flex;gap:8px;margin-bottom:12px">
+          <input class="fc" id="ms-store-new" maxlength="40" placeholder="새 매장 이름 (예: NC 강서점)" style="max-width:280px" onkeydown="if(event.key==='Enter')addMasterItem('store')">
+          <button class="btn btn-red" id="ms-store-add" onclick="addMasterItem('store')">추가</button>
+        </div>
+        <div style="overflow:auto">
+          <table class="tbl">
+            <thead><tr><th style="width:44px">순서</th><th>이름</th><th style="width:80px">상태</th><th style="width:90px">연결 데이터</th><th style="width:170px">최근 변경</th><th style="width:170px">작업</th></tr></thead>
+            <tbody id="ms-store-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="content page" id="page-admin">
     <div class="card" style="margin-bottom:16px">
       <div class="card-hd">
